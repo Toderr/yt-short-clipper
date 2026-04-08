@@ -322,7 +322,123 @@ Transcript:
         
         self.set_progress("Complete!", 1.0)
         self.log(f"\n✅ Created {total_clips} clips in: {self.output_dir}")
-    
+
+    def download_video_segment(self, url: str, start_time: str, end_time: str):
+        """Download a specific segment of a YouTube video.
+
+        Args:
+            url: YouTube video URL
+            start_time: Start time in MM:SS or HH:MM:SS format
+            end_time: End time in MM:SS or HH:MM:SS format
+        """
+        self.log(f"[1/2] Downloading video...")
+        self.set_progress("Downloading video...", 0.1)
+
+        # Normalize timestamps to HH:MM:SS format
+        start_time = self._normalize_timestamp(start_time)
+        end_time = self._normalize_timestamp(end_time)
+
+        start_seconds = self.parse_timestamp(start_time)
+        end_seconds = self.parse_timestamp(end_time)
+
+        if end_seconds <= start_seconds:
+            raise Exception("End time must be after start time!")
+
+        duration = end_seconds - start_seconds
+        self.log(f"  Segment: {start_time} - {end_time} ({duration:.0f}s)")
+
+        # Step 1: Download full video
+        video_path, _, video_info = self.download_video(url)
+
+        if self.is_cancelled():
+            return
+
+        if not os.path.exists(video_path):
+            raise Exception("Failed to download video!")
+
+        # Step 2: Cut segment with FFmpeg
+        self.log(f"[2/2] Cutting segment {start_time} - {end_time}...")
+        self.set_progress("Cutting video segment...", 0.7)
+
+        # Create output folder
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        video_title = video_info.get("title", "video") if video_info else "video"
+        # Sanitize title for filename
+        safe_title = re.sub(r'[^\w\s\-]', '', video_title)[:50].strip()
+        clip_dir = self.output_dir / f"{timestamp}-segment"
+        clip_dir.mkdir(parents=True, exist_ok=True)
+
+        output_file = clip_dir / f"{safe_title}_{start_time.replace(':', '')}-{end_time.replace(':', '')}.mp4"
+
+        encoder_args = self.get_video_encoder_args()
+
+        cmd = [
+            self.ffmpeg_path, "-y",
+            "-ss", start_time,
+            "-i", video_path,
+            "-to", str(duration),
+            *encoder_args,
+            "-c:a", "aac", "-b:a", "192k",
+            "-progress", "pipe:1",
+            str(output_file)
+        ]
+
+        self.log_ffmpeg_command(cmd, "Cut Segment")
+        self.run_ffmpeg_with_progress(cmd, duration,
+            lambda p: self.set_progress(f"Cutting segment... {int(p*100)}%", 0.7 + p * 0.25))
+
+        if not output_file.exists():
+            raise Exception("Failed to cut video segment!")
+
+        # Save metadata
+        data = {
+            "url": url,
+            "title": video_title,
+            "channel": video_info.get("channel", "") if video_info else "",
+            "start_time": start_time,
+            "end_time": end_time,
+            "duration_seconds": duration,
+            "output_file": str(output_file)
+        }
+
+        data_file = clip_dir / "data.json"
+        with open(data_file, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+
+        # Cleanup temp files
+        self.set_progress("Cleaning up...", 0.95)
+        self.cleanup()
+
+        self.set_progress("Complete!", 1.0)
+        self.log(f"\n✅ Segment saved: {output_file}")
+
+        return str(output_file)
+
+    @staticmethod
+    def _normalize_timestamp(ts: str) -> str:
+        """Normalize timestamp to HH:MM:SS format.
+        Accepts MM:SS, HH:MM:SS, or just seconds.
+        """
+        ts = ts.strip()
+
+        # If just a number (seconds)
+        if ts.replace(".", "").isdigit():
+            total = float(ts)
+            h = int(total // 3600)
+            m = int((total % 3600) // 60)
+            s = total % 60
+            return f"{h:02d}:{m:02d}:{s:06.3f}"
+
+        parts = ts.split(":")
+        if len(parts) == 2:
+            # MM:SS
+            return f"00:{parts[0].zfill(2)}:{parts[1].zfill(2)}"
+        elif len(parts) == 3:
+            # HH:MM:SS
+            return f"{parts[0].zfill(2)}:{parts[1].zfill(2)}:{parts[2].zfill(2)}"
+        else:
+            raise Exception(f"Invalid timestamp format: {ts}. Use MM:SS or HH:MM:SS")
+
     def download_video(self, url: str) -> tuple:
         """Download video and subtitle with progress using yt-dlp module or executable"""
         self.log("[1/4] Downloading video & subtitle...")

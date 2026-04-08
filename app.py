@@ -324,13 +324,45 @@ class YTShortClipperApp(ctk.CTk):
             width=36, height=18, command=self.update_hook_switch_text)
         self.hook_switch.pack(side="right")
         
+        # ===== DOWNLOAD SEGMENT ROW =====
+        segment_row = ctk.CTkFrame(page, fg_color=("#2b2b2b", "#1a1a1a"), corner_radius=8)
+        segment_row.pack(fill="x", padx=20, pady=(0, 10))
+
+        ctk.CTkLabel(segment_row, text="Download Segment", font=ctk.CTkFont(size=11, weight="bold"),
+            anchor="w").pack(fill="x", padx=12, pady=(10, 5))
+
+        segment_inputs = ctk.CTkFrame(segment_row, fg_color="transparent")
+        segment_inputs.pack(fill="x", padx=12, pady=(0, 10))
+
+        ctk.CTkLabel(segment_inputs, text="Start", font=ctk.CTkFont(size=10),
+            text_color="gray").pack(side="left", padx=(0, 3))
+        self.segment_start_var = ctk.StringVar(value="")
+        self.segment_start_entry = ctk.CTkEntry(segment_inputs, textvariable=self.segment_start_var,
+            placeholder_text="MM:SS", width=70, height=28, border_width=1,
+            border_color=("#3a3a3a", "#2a2a2a"), fg_color=("#1a1a1a", "#0a0a0a"), justify="center")
+        self.segment_start_entry.pack(side="left", padx=(0, 8))
+
+        ctk.CTkLabel(segment_inputs, text="End", font=ctk.CTkFont(size=10),
+            text_color="gray").pack(side="left", padx=(0, 3))
+        self.segment_end_var = ctk.StringVar(value="")
+        self.segment_end_entry = ctk.CTkEntry(segment_inputs, textvariable=self.segment_end_var,
+            placeholder_text="MM:SS", width=70, height=28, border_width=1,
+            border_color=("#3a3a3a", "#2a2a2a"), fg_color=("#1a1a1a", "#0a0a0a"), justify="center")
+        self.segment_end_entry.pack(side="left", padx=(0, 12))
+
+        self.download_segment_btn = ctk.CTkButton(segment_inputs, text="Download Segment",
+            font=ctk.CTkFont(size=11, weight="bold"), height=28, width=140,
+            fg_color=("#2d7d46", "#1b5e30"), hover_color=("#3a9e5a", "#267a3e"),
+            command=self.start_download_segment, state="disabled")
+        self.download_segment_btn.pack(side="left")
+
         # ===== BOTTOM: Generate button + Browse =====
         bottom_section = ctk.CTkFrame(page, fg_color="transparent")
         bottom_section.pack(fill="x", padx=20, pady=(0, 5))
-        
-        self.start_btn = ctk.CTkButton(bottom_section, text="Generate Shorts", image=self.play_icon, 
+
+        self.start_btn = ctk.CTkButton(bottom_section, text="Generate Shorts", image=self.play_icon,
             compound="left", font=ctk.CTkFont(size=13, weight="bold"),
-            height=40, command=self.start_processing, state="disabled", 
+            height=40, command=self.start_processing, state="disabled",
             fg_color="gray", hover_color="gray", corner_radius=8)
         self.start_btn.pack(fill="x", pady=(0, 5))
         
@@ -812,28 +844,35 @@ class YTShortClipperApp(ctk.CTk):
         """Update start button state based on URL, cookies, and library validation"""
         has_cookies = self.cookies_path.exists()
         libs_ok = getattr(self, 'libs_installed', True)  # Default True if not checked yet
-        
+
         # Always keep paste button enabled (so user can see alert)
         self.paste_btn.configure(state="normal")
-        
+
         # If no cookies, disable URL entry and start button
         if not has_cookies:
             self.url_entry.configure(state="disabled")
             self.start_btn.configure(state="disabled", fg_color="gray", hover_color="gray")
+            self.download_segment_btn.configure(state="disabled")
             return
-        
+
         # Cookies exist - enable URL input
         self.url_entry.configure(state="normal")
-        
+
         # Check if URL is valid, subtitle is loaded, and libs are installed
         url = self.url_var.get().strip()
         video_id = extract_video_id(url)
-        
+
         if video_id and self.subtitle_loaded and libs_ok:
-            self.start_btn.configure(state="normal", fg_color=("#1f538d", "#14375e"), 
+            self.start_btn.configure(state="normal", fg_color=("#1f538d", "#14375e"),
                                     hover_color=("#144870", "#0d2a47"))
         else:
             self.start_btn.configure(state="disabled", fg_color="gray", hover_color="gray")
+
+        # Download segment only needs valid URL, cookies, and libs (no subtitle needed)
+        if video_id and has_cookies and libs_ok:
+            self.download_segment_btn.configure(state="normal")
+        else:
+            self.download_segment_btn.configure(state="disabled")
     
     def check_lib_status(self):
         """Check library installation status and update UI"""
@@ -1356,6 +1395,93 @@ class YTShortClipperApp(ctk.CTk):
                 self.after(0, self.on_cancelled)
             else:
                 self.after(0, lambda: self.on_error(error_msg))
+
+    def start_download_segment(self):
+        """Validate inputs and start downloading a video segment"""
+        url = self.url_var.get().strip()
+        if not extract_video_id(url):
+            messagebox.showerror("Error", "Enter a valid YouTube URL!")
+            return
+
+        start_time = self.segment_start_var.get().strip()
+        end_time = self.segment_end_var.get().strip()
+
+        if not start_time or not end_time:
+            messagebox.showerror("Error", "Enter both Start and End time!\nFormat: MM:SS (e.g. 49:00)")
+            return
+
+        # Validate timestamp format
+        time_pattern = re.compile(r'^\d{1,2}(:\d{2}){1,2}$')
+        if not time_pattern.match(start_time):
+            messagebox.showerror("Error", f"Invalid Start time: {start_time}\nUse MM:SS or HH:MM:SS format")
+            return
+        if not time_pattern.match(end_time):
+            messagebox.showerror("Error", f"Invalid End time: {end_time}\nUse MM:SS or HH:MM:SS format")
+            return
+
+        # Reset UI
+        self.processing = True
+        self.cancelled = False
+        self.token_usage = {"gpt_input": 0, "gpt_output": 0, "whisper_seconds": 0, "tts_chars": 0}
+
+        self.pages["processing"].reset_ui()
+        self.show_page("processing")
+
+        output_dir = self.config.get("output_dir", str(OUTPUT_DIR))
+
+        threading.Thread(
+            target=self.run_download_segment,
+            args=(url, start_time, end_time, output_dir),
+            daemon=True
+        ).start()
+
+    def run_download_segment(self, url, start_time, end_time, output_dir):
+        """Run download video segment in background thread"""
+        try:
+            from clipper_core import AutoClipperCore
+
+            def log_with_debug(msg):
+                debug_log(msg)
+                self.after(0, lambda: self.update_status(msg))
+
+            ai_providers = self.config.get("ai_providers", {})
+
+            core = AutoClipperCore(
+                client=self.client or OpenAI(api_key="unused"),
+                ffmpeg_path=get_ffmpeg_path(),
+                ytdlp_path=get_ytdlp_path(),
+                output_dir=output_dir,
+                ai_providers=ai_providers,
+                subtitle_language="id",
+                log_callback=log_with_debug,
+                progress_callback=lambda s, p: self.after(0, lambda: self.update_progress(s, p)),
+                cancel_check=lambda: self.cancelled
+            )
+
+            # Enable GPU acceleration if configured
+            gpu_settings = self.config.get("gpu_acceleration", {})
+            if gpu_settings.get("enabled", False):
+                core.enable_gpu_acceleration(True)
+
+            output_path = core.download_video_segment(url, start_time, end_time)
+
+            if not self.cancelled:
+                self.after(0, lambda: self._on_segment_complete(output_path))
+        except Exception as e:
+            error_msg = str(e)
+            debug_log(f"ERROR: {error_msg}")
+            log_error(f"Segment download failed for URL: {url}", e)
+
+            if self.cancelled or "cancel" in error_msg.lower():
+                self.after(0, self.on_cancelled)
+            else:
+                self.after(0, lambda: self.on_error(error_msg))
+
+    def _on_segment_complete(self, output_path):
+        """Handle segment download completion"""
+        self.processing = False
+        messagebox.showinfo("Success", f"Video segment saved!\n\n{output_path}")
+        self.show_page("home")
 
     def update_status(self, msg):
         self.pages["processing"].update_status(msg)

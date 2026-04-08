@@ -104,6 +104,53 @@ class WebAPI:
         self.thread.start()
         return {"status": "started"}
 
+    def start_download_segment(self, url, start_time, end_time):
+        """Start downloading a specific segment of a YouTube video"""
+        if self.thread and self.thread.is_alive():
+            return {"status": "busy"}
+        self.thread = threading.Thread(
+            target=self._run_download_segment,
+            args=(url, str(start_time), str(end_time)),
+            daemon=True,
+        )
+        self.thread.start()
+        return {"status": "started"}
+
+    def _run_download_segment(self, url, start_time, end_time):
+        def log_cb(msg):
+            self.status = str(msg)
+
+        def progress_cb(p):
+            try:
+                self.progress = float(p)
+            except:
+                self.progress = 0.0
+
+        cfg = self._get_cfg()
+        output_dir = cfg.get("output_dir", str(get_app_dir() / "output"))
+        ai_providers = cfg.get("ai_providers")
+
+        core = AutoClipperCore(
+            client=None,
+            ffmpeg_path=get_ffmpeg_path(),
+            ytdlp_path=get_ytdlp_path(),
+            output_dir=output_dir,
+            ai_providers=ai_providers,
+            subtitle_language="id",
+            log_callback=log_cb,
+            progress_callback=lambda s, p=None: progress_cb(p if p is not None else 0.0),
+        )
+        try:
+            self.status = "running"
+            self.progress = 0.0
+            core.download_video_segment(url, start_time, end_time)
+            self.status = "complete"
+            self.progress = 1.0
+        except Exception as e:
+            self.status = f"error: {e}"
+        finally:
+            self.thread = None
+
     def _run(self, url, num_clips, add_captions, add_hook, subtitle_lang):
         def log_cb(msg):
             self.status = str(msg)
